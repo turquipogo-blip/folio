@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/proxy/binance/:path*",
+      "destination": "https://api.binance.com/:path*"
+    },
+    {
+      "source": "/proxy/kraken/:path*",
+      "destination": "https://api.kraken.com/:path*"
+    },
+    {
+      "source": "/proxy/coinbase/:path*",
+      "destination": "https://api.coinbase.com/:path*"
+    }
+  ]
+}
