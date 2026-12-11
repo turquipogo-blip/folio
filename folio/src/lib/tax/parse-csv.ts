@@ -196,7 +196,7 @@ function parseBinance(rows: Record<string, string>[]): RawTx[] {
 export function parseCsvText(text: string): { txs: RawTx[]; format: string; errors: string[] } {
   const errors: string[] = [];
   const delimiter = detectDelimiter(text);
-  const parsed = Papa.parse<Record<string, string>>(text, {
+ const parsed = Papa.parse(text, {
     header: true,
     skipEmptyLines: true,
     delimiter,
