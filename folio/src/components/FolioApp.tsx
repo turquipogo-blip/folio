@@ -109,15 +109,15 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
     }
   }
 
-  async function loadSample() {
-    const { txs: parsed, format: fmt, errors: errs } = parseCsvText(SAMPLE_CSV);
-    setFormat(fmt);
-    setErrors(errs);
-    const base = parsed.length ? parsed : demoPortfolioTxs();
+    async function loadSample() {
+    // On utilise directement les données de démo intégrées au code
+    const base = demoPortfolioTxs();
     const merged = await mergeIntoLedger(base);
     setTxs(merged);
     setMarks({ ...DEMO_MARKS });
     setReport(null);
+    setFormat("demo");
+    setErrors([]);
   }
 
   function addExternal() {
