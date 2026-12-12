@@ -3,13 +3,16 @@
  *
  * Historique global unique : le PTA et les quantités se reconstruisent
  * en rejouant chronologiquement toutes les transactions jusqu'à la date.
- * Le report manuel de PTA n'est plus une source de vérité (ignorePtaCarry=true).
  *
  * Formule légale :
  *   P  = prix de cession net de frais de cession
  *   PV = P − PTA × (P / V)
  *
- * FIFO en parallèle (indicatif économique uniquement).
+ * V = valeur globale du portefeuille = lots suivis + détentions externes.
+ * Si aucune détention externe n'est renseignée, un warning indique que V
+ * ne reflète que les CSV importés et que la PV peut être inexacte.
+ *
+ * Swap crypto↔crypto (stablecoins compris) : cession imposable au 150 VH bis.
  */
 
 import {
@@ -35,6 +38,7 @@ import { validateTransactions } from "./transaction-validator";
 import type {
   ComputeInput,
   DataQuality,
+  ExternalHolding,
   RawTx,
   SaleLine,
   SimulationResult,
@@ -44,6 +48,27 @@ import type {
 } from "./types";
 
 export { EXEMPTION_THRESHOLD_EUR as EXEMPTION_THRESHOLD, DEFAULT_PFU_RATE as DEFAULT_PFU };
+
+/**
+ * Valeur des détentions externes à une date donnée.
+ * On prend, pour chaque (label, asset), le snapshot le plus récent <= date.
+ */
+export function externalValueAt(
+  externals: ExternalHolding[] | undefined,
+  date: Date,
+): number {
+  if (!externals || externals.length === 0) return 0;
+  const latest = new Map<string, ExternalHolding>();
+  for (const e of externals) {
+    if (e.asOf > date) continue;
+    const key = `${e.label}::${e.asset}`;
+    const prev = latest.get(key);
+    if (!prev || prev.asOf < e.asOf) latest.set(key, e);
+  }
+  let total = 0;
+  for (const e of latest.values()) total += e.valueEur;
+  return round2(total);
+}
 
 function assessQuality(
   warnings: string[],
@@ -64,20 +89,24 @@ function applyTx(
   tx: RawTx,
   marks: Record<string, number>,
   series: ComputeInput["priceSeries"],
+  externals: ExternalHolding[] | undefined,
   year: number,
   sales: SaleLine[],
   totals: { proceeds: number; gains: number; losses: number; fifoNet: number },
-  flags: { depositWarned: boolean; withdrawalWarned: boolean; unknownWarned: boolean },
+  flags: {
+    depositWarned: boolean;
+    withdrawalWarned: boolean;
+    unknownWarned: boolean;
+    externalWarned: boolean;
+  },
 ): PortfolioState {
   const inYear = tx.date.getFullYear() === year;
   let s = state;
 
-  // --- Transferts internes : pas d'impôt, base de coût conservée ---
   if (tx.kind === "transfer_in" || tx.kind === "transfer_out") {
     return applyInternalTransfer(s, tx);
   }
 
-  // --- Retrait : par défaut reste dans le patrimoine (pas de cession) ---
   if (tx.kind === "withdrawal") {
     if (!flags.withdrawalWarned) {
       s = {
@@ -89,11 +118,9 @@ function applyTx(
       };
       flags.withdrawalWarned = true;
     }
-    // Patrimoine unique du contribuable : on ne retire ni lots ni PTA
     return s;
   }
 
-  // --- Dépôt ---
   if (tx.kind === "deposit") {
     const cost = round2(tx.cashEur + tx.feesEur);
     if (cost <= 0 && tx.quantity > 0 && !flags.depositWarned) {
@@ -109,7 +136,6 @@ function applyTx(
     return addAcquisition(s, tx, cost);
   }
 
-  // --- Achat / reward ---
   if (tx.kind === "buy" || tx.kind === "reward") {
     if (tx.kind === "reward" && tx.cashEur <= 0) {
       s = {
@@ -124,7 +150,6 @@ function applyTx(
     return addAcquisition(s, tx, cost);
   }
 
-  // --- Frais payés en crypto : baisse de quantité, PTA inchangé ---
   if (tx.kind === "fee" && tx.quantity > 0) {
     const { remaining, shortfall } = fifoConsume(s.lots, tx.asset, tx.quantity);
     if (shortfall > 0) {
@@ -139,11 +164,48 @@ function applyTx(
     return { ...s, lots: remaining };
   }
 
-  // --- Vente ---
-  if (tx.kind === "sell") {
-    const proceeds = netDisposalPrice(tx.cashEur, tx.feesEur);
+  // ----- Cession (vente ou swap) : V doit inclure les externals -----
+  if (tx.kind === "sell" || tx.kind === "swap") {
+    let proceeds: number;
+    let bootToCostEur = 0;
+
+    if (tx.kind === "sell") {
+      proceeds = netDisposalPrice(tx.cashEur, tx.feesEur);
+    } else {
+      const swap = swapDisposalProceeds({
+        cashEur: tx.cashEur,
+        feesEur: tx.feesEur,
+        bootEur: tx.bootEur,
+        bootKind: tx.bootKind,
+      });
+      proceeds = swap.proceedsP;
+      bootToCostEur = swap.bootToCostEur;
+
+      if (proceeds <= 0 && tx.quantity > 0) {
+        const est = portfolioMarkValue(
+          [{ asset: tx.asset, quantity: tx.quantity, unitCostEur: 0, acquiredAt: tx.date }],
+          tx.date,
+          marks,
+          series,
+          { allowUnitCostFallback: false },
+        );
+        proceeds = netDisposalPrice(est.value, tx.feesEur);
+        if (proceeds <= 0) {
+          s = {
+            ...s,
+            warnings: [
+              ...s.warnings,
+              `Swap ${tx.asset}→${tx.assetOut ?? "?"} sans valorisation — cession non chiffrée.`,
+            ],
+          };
+        }
+      }
+    }
+
+    // V = valeur des lots suivis + valeur des détentions externes
     const valued = portfolioMarkValue(s.lots, tx.date, marks, series);
-    let V = valued.value;
+    const externalV = externalValueAt(externals, tx.date);
+    let V = round2(valued.value + externalV);
     if (V <= 0) V = Math.max(s.pta, proceeds);
     if (valued.missing.length) {
       s = {
@@ -158,126 +220,42 @@ function applyTx(
       };
     }
 
+    // Avertissement si V ne contient que les CSV importés
+    if ((!externals || externals.length === 0) && !flags.externalWarned) {
+      s = {
+        ...s,
+        warnings: [
+          ...s.warnings,
+          "Valeur globale V calculée uniquement depuis les CSV importés. Si vous détenez des actifs sur des wallets froids ou des plateformes non importées, renseignez-les (section « Détentions externes ») — sinon la plus-value est inexacte.",
+        ],
+      };
+      flags.externalWarned = true;
+    }
+
     const ptaBefore = s.pta;
     const ptaShare = ptaShareForDisposal(ptaBefore, proceeds, V);
     const pnl = legalPnl(proceeds, ptaShare);
 
-    const { costEur: fifoCost, remaining, shortfall } = fifoConsume(s.lots, tx.asset, tx.quantity);
+    const { costEur: fifoCost, remaining, shortfall } = fifoConsume(
+      s.lots,
+      tx.asset,
+      tx.quantity,
+    );
     if (shortfall > 0) {
       s = {
         ...s,
         warnings: [
           ...s.warnings,
-          `Vente de ${tx.quantity} ${tx.asset} supérieure au solde suivi (manque ${round8(shortfall)}). Rapport à vérifier.`,
+          `Cession de ${tx.quantity} ${tx.asset} supérieure au solde suivi (manque ${round8(shortfall)}). Rapport à vérifier.`,
         ],
       };
     }
     const pnlFifo = round2(proceeds - fifoCost);
-    const newPta = round2(Math.max(0, ptaBefore - ptaShare));
-
-    if (inYear) {
-      totals.proceeds = round2(totals.proceeds + proceeds);
-      if (pnl >= 0) totals.gains = round2(totals.gains + pnl);
-      else totals.losses = round2(totals.losses + Math.abs(pnl));
-      totals.fifoNet = round2(totals.fifoNet + pnlFifo);
-      sales.push({
-        date: tx.date,
-        asset: tx.asset,
-        quantity: tx.quantity,
-        proceedsEur: proceeds,
-        feesEur: tx.feesEur,
-        ptaShareEur: ptaShare,
-        pnlLegalEur: pnl,
-        pnlFifoEur: pnlFifo,
-        portfolioValueEur: V,
-        ptaBeforeEur: ptaBefore,
-        eventKind: "sell",
-      });
-    }
-
-    return { ...s, pta: newPta, lots: remaining };
-  }
-
-  // --- Swap (cession d'actifs numériques, soulte optionnelle) ---
-  if (tx.kind === "swap") {
-    // RÈGLE FISCALE : Un swap crypto-crypto n'est PAS une cession imposable.
-    // Sauf si l'actif reçu est un stablecoin (USDT, USDC) ou du fiat (EUR).
-    
-    const isStablecoinOut = ["USDT", "USDC", "BUSD", "DAI", "EUR"].includes((tx.assetOut ?? "").toUpperCase());
-    
-    // Si ce n'est pas vers un stablecoin/fiat, on ne fait AUCUN calcul d'impôt.
-    // On ajoute juste l'actif reçu au portefeuille avec le même coût de revient.
-    if (!isStablecoinOut) {
-      const costIn = round2(tx.cashEur + tx.feesEur); // Coût conservé
-      let lots = [...s.lots];
-      if (tx.assetOut && tx.quantityOut && tx.quantityOut > 0) {
-        lots = [
-          ...lots,
-          {
-            asset: tx.assetOut,
-            quantity: tx.quantityOut,
-            unitCostEur: costIn / tx.quantityOut,
-            acquiredAt: tx.date,
-            walletId: tx.walletTo,
-          },
-        ];
-      }
-      // On a consommé l'actif de départ, mais on ne touche pas au PTA global
-      const { remaining } = fifoConsume(s.lots, tx.asset, tx.quantity);
-      return { ...s, lots: remaining.concat(lots.filter(l => l.asset === tx.assetOut)) };
-    }
-    
-    // Si c'est vers un stablecoin/fiat, c'est une cession imposable
-    const swap = swapDisposalProceeds({
-      cashEur: tx.cashEur,
-      feesEur: tx.feesEur,
-      bootEur: tx.bootEur,
-      bootKind: tx.bootKind,
-    });
-    // Si cashEur absent, estimer P via marks de l'actif cédé
-    let proceeds = swap.proceedsP;
-    if (proceeds <= 0 && tx.quantity > 0) {
-      const est = portfolioMarkValue(
-        [{ asset: tx.asset, quantity: tx.quantity, unitCostEur: 0, acquiredAt: tx.date }],
-        tx.date,
-        marks,
-        series,
-        { allowUnitCostFallback: false },
-      );
-      proceeds = netDisposalPrice(est.value, tx.feesEur);
-      if (proceeds <= 0) {
-        s = {
-          ...s,
-          warnings: [
-            ...s.warnings,
-            `Swap ${tx.asset}→${tx.assetOut ?? "?"} sans valorisation — cession non chiffrée.`,
-          ],
-        };
-      }
-    }
-
-    const valued = portfolioMarkValue(s.lots, tx.date, marks, series);
-    let V = valued.value;
-    if (V <= 0) V = Math.max(s.pta, proceeds);
-    if (valued.missing.length) {
-      s = {
-        ...s,
-        missingMarks: [...new Set([...s.missingMarks, ...valued.missing])],
-      };
-    }
-
-    const ptaBefore = s.pta;
-    const ptaShare = ptaShareForDisposal(ptaBefore, proceeds, V);
-    const pnl = legalPnl(proceeds, ptaShare);
-
-    const { costEur: fifoCost, remaining } = fifoConsume(s.lots, tx.asset, tx.quantity);
-    const pnlFifo = round2(proceeds - fifoCost);
     let newPta = round2(Math.max(0, ptaBefore - ptaShare));
     let lots = remaining;
 
-    // Actif reçu : coût de revient = quote-part PTA + soulte versée
-    if (tx.assetOut && tx.quantityOut && tx.quantityOut > 0) {
-      const costIn = round2(ptaShare + swap.bootToCostEur);
+    if (tx.kind === "swap" && tx.assetOut && tx.quantityOut && tx.quantityOut > 0) {
+      const costIn = round2(ptaShare + bootToCostEur);
       lots = [
         ...lots,
         {
@@ -307,7 +285,7 @@ function applyTx(
         pnlFifoEur: pnlFifo,
         portfolioValueEur: V,
         ptaBeforeEur: ptaBefore,
-        eventKind: "swap",
+        eventKind: tx.kind,
       });
     }
 
@@ -328,20 +306,17 @@ function applyTx(
   return s;
 }
 
-/**
- * Calcule le rapport fiscal pour une année civile à partir du ledger global.
- */
 export function computeYearReport(input: ComputeInput): YearReport {
   const { year, taxRate = DEFAULT_PFU_RATE } = input;
   const marks = { ...(input.marks ?? {}) };
   const series = input.priceSeries;
+  const externals = input.externals;
   const ignoreCarry = input.ignorePtaCarry !== false;
 
   const validation = validateTransactions(input.txs);
   const txs = sortLedger(input.txs).filter((t) => t.date.getFullYear() <= year);
 
   let state = emptyPortfolioState();
-  // Compatibilité legacy uniquement si explicitement demandé
   if (!ignoreCarry && (input.ptaCarryEur ?? 0) > 0) {
     state = { ...state, pta: round2(input.ptaCarryEur ?? 0) };
     state = {
@@ -355,10 +330,15 @@ export function computeYearReport(input: ComputeInput): YearReport {
 
   const sales: SaleLine[] = [];
   const totals = { proceeds: 0, gains: 0, losses: 0, fifoNet: 0 };
-  const flags = { depositWarned: false, withdrawalWarned: false, unknownWarned: false };
+  const flags = {
+    depositWarned: false,
+    withdrawalWarned: false,
+    unknownWarned: false,
+    externalWarned: false,
+  };
 
   for (const tx of txs) {
-    state = applyTx(state, tx, marks, series, year, sales, totals, flags);
+    state = applyTx(state, tx, marks, series, externals, year, sales, totals, flags);
   }
 
   for (const issue of validation) {
@@ -416,13 +396,11 @@ export function computeYearReport(input: ComputeInput): YearReport {
   };
 }
 
-/**
- * Simule une vente additionnelle sur l'état de fin d'année du rapport.
- */
 export function simulateSale(
   report: YearReport,
   input: SimulateSaleInput,
   marks: Record<string, number> = {},
+  externals: ExternalHolding[] = [],
 ): SimulationResult {
   const assumptions: string[] = [
     "Simulation sur l'état de fin d'année du dernier rapport calculé.",
@@ -453,6 +431,8 @@ export function simulateSale(
     if (m <= 0) missing.push(h.asset);
     V += h.quantity * m;
   }
+  const endOfYear = new Date(report.year, 11, 31);
+  V += externalValueAt(externals, endOfYear);
   if (V <= 0) V = Math.max(report.ptaEndEur, proceeds);
   if (missing.length) {
     assumptions.push(`Cours manquants : ${missing.join(", ")}.`);
@@ -495,7 +475,11 @@ export function buildSuggestions(
   for (const h of report.holdings) {
     const mark = marks[h.asset] ?? h.markEur;
     if (mark == null || h.quantity <= 0) continue;
-    const sim = simulateSale(report, { asset: h.asset, quantity: h.quantity, priceEur: mark }, marks);
+    const sim = simulateSale(
+      report,
+      { asset: h.asset, quantity: h.quantity, priceEur: mark },
+      marks,
+    );
     out.push({
       asset: h.asset,
       quantity: h.quantity,
