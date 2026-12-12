@@ -10,9 +10,9 @@ import {
 } from "../lib/auth/store";
 import { buildSuggestions, computeYearReport, simulateSale } from "../lib/tax/engine";
 import { eur, frDate, qty } from "../lib/tax/format";
-import { parseCsvFile, parseCsvText } from "../lib/tax/parse-csv";
+import { parseCsvFile } from "../lib/tax/parse-csv";
 import { build2086Pdf, downloadPdf } from "../lib/tax/pdf-2086";
-import { DEMO_MARKS, SAMPLE_CSV, demoPortfolioTxs } from "../lib/tax/sample";
+import { DEMO_MARKS, demoPortfolioTxs } from "../lib/tax/sample";
 import type { DataQuality, ExternalHolding, RawTx, YearReport } from "../lib/tax/types";
 import { ExchangeConnect } from "./ExchangeConnect";
 import { Form3916Bis } from "./Form3916Bis";
