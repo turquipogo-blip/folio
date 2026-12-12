@@ -200,6 +200,34 @@ function applyTx(
 
   // --- Swap (cession d'actifs numériques, soulte optionnelle) ---
   if (tx.kind === "swap") {
+    // RÈGLE FISCALE : Un swap crypto-crypto n'est PAS une cession imposable.
+    // Sauf si l'actif reçu est un stablecoin (USDT, USDC) ou du fiat (EUR).
+    
+    const isStablecoinOut = ["USDT", "USDC", "BUSD", "DAI", "EUR"].includes((tx.assetOut ?? "").toUpperCase());
+    
+    // Si ce n'est pas vers un stablecoin/fiat, on ne fait AUCUN calcul d'impôt.
+    // On ajoute juste l'actif reçu au portefeuille avec le même coût de revient.
+    if (!isStablecoinOut) {
+      const costIn = round2(tx.cashEur + tx.feesEur); // Coût conservé
+      let lots = [...s.lots];
+      if (tx.assetOut && tx.quantityOut && tx.quantityOut > 0) {
+        lots = [
+          ...lots,
+          {
+            asset: tx.assetOut,
+            quantity: tx.quantityOut,
+            unitCostEur: costIn / tx.quantityOut,
+            acquiredAt: tx.date,
+            walletId: tx.walletTo,
+          },
+        ];
+      }
+      // On a consommé l'actif de départ, mais on ne touche pas au PTA global
+      const { remaining } = fifoConsume(s.lots, tx.asset, tx.quantity);
+      return { ...s, lots: remaining.concat(lots.filter(l => l.asset === tx.assetOut)) };
+    }
+    
+    // Si c'est vers un stablecoin/fiat, c'est une cession imposable
     const swap = swapDisposalProceeds({
       cashEur: tx.cashEur,
       feesEur: tx.feesEur,
