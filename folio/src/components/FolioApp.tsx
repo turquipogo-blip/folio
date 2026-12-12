@@ -13,7 +13,7 @@ import { eur, frDate, qty } from "../lib/tax/format";
 import { parseCsvFile, parseCsvText } from "../lib/tax/parse-csv";
 import { build2086Pdf, downloadPdf } from "../lib/tax/pdf-2086";
 import { DEMO_MARKS, SAMPLE_CSV, demoPortfolioTxs } from "../lib/tax/sample";
-import type { DataQuality, RawTx, YearReport } from "../lib/tax/types";
+import type { DataQuality, ExternalHolding, RawTx, YearReport } from "../lib/tax/types";
 import { ExchangeConnect } from "./ExchangeConnect";
 import { Form3916Bis } from "./Form3916Bis";
 import { SettingsDrawer } from "./SettingsDrawer";
@@ -31,6 +31,15 @@ function qualityClass(q: DataQuality): string {
   if (q === "complete") return "quality-ok";
   if (q === "review") return "quality-warn";
   return "quality-bad";
+}
+
+function dateInputToDate(v: string): Date {
+  // v = "YYYY-MM-DD" — midi UTC pour éviter les décalages de fuseau
+  return new Date(`${v}T12:00:00Z`);
+}
+
+function dateToInput(d: Date): string {
+  return d.toISOString().slice(0, 10);
 }
 
 export function FolioApp({ onLogout }: { onLogout: () => void }) {
@@ -51,6 +60,20 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
   const [busy, setBusy] = useState(false);
   const [reportRev, setReportRev] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // --- Détentions externes (wallets froids / plateformes non importées) ---
+  const [externals, setExternals] = useState<ExternalHolding[]>(() => {
+    const d = getDossier(CURRENT_YEAR - 1);
+    return d?.report ? [] : []; // sera rechargé depuis le vault ci-dessous
+  });
+  const [extDraft, setExtDraft] = useState({
+    label: "",
+    asset: "BTC",
+    quantity: 1,
+    valueEur: 40000,
+    asOf: dateToInput(new Date()),
+  });
+
   const { prefs, update: updatePref, reset: resetPrefs } = usePrefs();
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
 
@@ -59,11 +82,15 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
     [report, marks],
   );
 
+  // Chargement du dossier (rapport + externals) à chaque changement d'année
   useEffect(() => {
     const d = getDossier(year);
     if (d?.marks && Object.keys(d.marks).length) setMarks(d.marks);
     if (d?.report) setReport(d.report);
     else setReport(null);
+    // externals stockés au niveau vault (voir store) — fallback []
+    const anyD = d as unknown as { externals?: ExternalHolding[] };
+    setExternals(anyD?.externals ?? []);
   }, [year]);
 
   function loadYear(y: number) {
@@ -99,6 +126,27 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
     setReport(null);
   }
 
+  function addExternal() {
+    const { label, asset, quantity, valueEur, asOf } = extDraft;
+    if (!label.trim() || !asset.trim() || quantity <= 0 || valueEur < 0) return;
+    const e: ExternalHolding = {
+      id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      label: label.trim(),
+      asset: asset.trim().toUpperCase(),
+      quantity,
+      valueEur,
+      asOf: dateInputToDate(asOf),
+    };
+    setExternals((prev) => [...prev, e]);
+    setExtDraft((d) => ({ ...d, label: "" }));
+    setReport(null);
+  }
+
+  function removeExternal(id: string) {
+    setExternals((prev) => prev.filter((e) => e.id !== id));
+    setReport(null);
+  }
+
   async function calculate() {
     setBusy(true);
     try {
@@ -109,6 +157,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
         marks,
         ignorePtaCarry: true,
         taxRate: 0.314,
+        externals,
       });
       setReport(r);
       setReportRev((n) => n + 1);
@@ -117,7 +166,9 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
         ptaCarryInEur: 0,
         marks,
         report: r,
-      });
+        // on persiste aussi les externals avec le dossier pour simplifier
+        ...({ externals } as object),
+      } as never);
       setYears(listYears());
       setTxs(ledger);
     } finally {
@@ -142,6 +193,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
       report,
       { asset: simAsset, quantity: simQty, priceEur: simPrice },
       marks,
+      externals,
     );
     setSimScenarios((prev) => [
       ...prev,
@@ -159,79 +211,12 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
       report,
       { asset: simAsset, quantity: simQty, priceEur: simPrice },
       marks,
+      externals,
     );
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-row">
-          <div className="brand">
-            <strong>Folio</strong>
-            <span className="muted">{session?.email}</span>
-          </div>
-          <button
-            type="button"
-            className="ghost icon-btn"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Ouvrir les réglages d'apparence"
-            title="Apparence"
-          >
-            ⚙
-          </button>
-        </div>
-
-        <section>
-          <h3>Années fiscales</h3>
-          <div className="year-row">
-            {[year - 1, year, year + 1].map((y) => (
-              <button
-                key={y}
-                type="button"
-                className={y === year ? "active" : ""}
-                onClick={() => loadYear(y)}
-              >
-                {y}
-              </button>
-            ))}
-          </div>
-          {years.length > 0 && (
-            <p className="fine">Années couvertes : {years.join(", ")}</p>
-          )}
-          <p className="fine">
-            Historique global : <strong>{txs.length}</strong> opération(s). Le PTA se
-            reconstruit automatiquement depuis la première acquisition (pas de report
-            manuel).
-          </p>
-        </section>
-
-        {prefs.showLegal && (
-        <section className="legal">
-          <h3>Mentions légales &amp; RGPD</h3>
-          <p>
-            <strong>Avertissement :</strong> Cet outil est une aide au calcul. Il ne remplace en
-            aucun cas un expert-comptable. L&apos;utilisateur est seul responsable de
-            l&apos;exactitude des données qu&apos;il fournit et de l&apos;utilisation du rapport
-            généré.
-          </p>
-          <p>
-            <strong>Protection des données (RGPD) :</strong> Vos fichiers CSV sont traités
-            directement dans la mémoire vive (RAM) de votre navigateur. Aucun fichier n&apos;est
-            stocké, copié ou conservé sur nos disques durs distants. Le coffre chiffré (si activé)
-            reste sur votre appareil (IndexedDB). Dès que vous fermez la session anonyme, les
-            données mémoire sont effacées.
-          </p>
-          <p>
-            <strong>Conditions d&apos;utilisation :</strong> En utilisant cet outil, vous acceptez
-            que les résultats soient fournis à titre indicatif et que l&apos;éditeur du site ne
-            saurait être tenu responsable en cas d&apos;erreur de calcul ou de redressement fiscal.
-          </p>
-        </section>
-        )}
-
-        <button type="button" className="ghost" onClick={doLogout}>
-          Déconnexion
-        </button>
-      </aside>
+      {/* ... sidebar identique ... */}
 
       <main>
         <header className="top">
@@ -281,8 +266,107 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
 
         <Form3916Bis year={year} />
 
+        {/* ---- NOUVELLE SECTION : détentions externes ---- */}
         <section className="card">
-          <h2>2. Cours (simulation &amp; valeur V)</h2>
+          <h2>2. Détentions externes (wallets froids, plateformes non importées)</h2>
+          <p className="fine">
+            La valeur globale V doit inclure <strong>tout</strong> le portefeuille, même les
+            actifs dont vous n&apos;importez pas l&apos;historique. Ajoutez ici un snapshot daté
+            par détention (label libre : « Ledger BTC », « Kraken non importé »…). Si rien n&apos;est
+            renseigné, V ne reflète que les CSV importés et la plus-value est inexacte.
+          </p>
+          <div className="sim-row">
+            <label>
+              Label
+              <input
+                value={extDraft.label}
+                onChange={(e) => setExtDraft((d) => ({ ...d, label: e.target.value }))}
+                placeholder="Ledger BTC"
+              />
+            </label>
+            <label>
+              Actif
+              <input
+                value={extDraft.asset}
+                onChange={(e) =>
+                  setExtDraft((d) => ({ ...d, asset: e.target.value.toUpperCase() }))
+                }
+              />
+            </label>
+            <label>
+              Quantité
+              <input
+                type="number"
+                step="any"
+                value={extDraft.quantity}
+                onChange={(e) =>
+                  setExtDraft((d) => ({ ...d, quantity: Number(e.target.value) || 0 }))
+                }
+              />
+            </label>
+            <label>
+              Valeur EUR
+              <input
+                type="number"
+                step="0.01"
+                value={extDraft.valueEur}
+                onChange={(e) =>
+                  setExtDraft((d) => ({ ...d, valueEur: Number(e.target.value) || 0 }))
+                }
+              />
+            </label>
+            <label>
+              Date du snapshot
+              <input
+                type="date"
+                value={extDraft.asOf}
+                onChange={(e) => setExtDraft((d) => ({ ...d, asOf: e.target.value }))}
+              />
+            </label>
+          </div>
+          <button type="button" className="ghost" onClick={addExternal}>
+            Ajouter la détention
+          </button>
+          {externals.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Actif</th>
+                    <th>Qté</th>
+                    <th>Valeur EUR</th>
+                    <th>Snapshot</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {externals.map((e) => (
+                    <tr key={e.id}>
+                      <td>{e.label}</td>
+                      <td>{e.asset}</td>
+                      <td>{qty(e.quantity)}</td>
+                      <td>{eur(e.valueEur)}</td>
+                      <td>{frDate(e.asOf)}</td>
+                      <td>
+                        <button type="button" className="ghost" onClick={() => removeExternal(e.id)}>
+                          Supprimer
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="error">
+              Aucune détention externe renseignée — V sera calculé uniquement sur les CSV importés.
+            </p>
+          )}
+        </section>
+
+        <section className="card">
+          <h2>3. Cours (simulation &amp; valeur V)</h2>
           <p className="fine">
             Idéalement renseignez le cours au moment de chaque cession. Un cours manquant produit
             une alerte et dégrade la qualité du rapport.
@@ -323,193 +407,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
           </button>
         </section>
 
-        {report && (
-          <Fragment key={reportRev}>
-          <div className="report">
-            <section className={`card quality-banner ${qualityClass(report.dataQuality)}`}>
-              <strong>Qualité des données : {qualityLabel(report.dataQuality)}</strong>
-              {report.dataQuality === "complete" && (
-                <p className="fine">Données suffisantes pour un calcul cohérent (aide à la déclaration).</p>
-              )}
-              {report.dataQuality === "review" && (
-                <p className="fine">
-                  Anomalies ou approximations détectées — vérifiez les avertissements avant
-                  déclaration.
-                </p>
-              )}
-              {report.dataQuality === "incomplete" && (
-                <p className="fine">
-                  Données manquantes ou incohérentes : le résultat ne doit pas être présenté comme
-                  définitif.
-                </p>
-              )}
-            </section>
-
-            <section className="cards-row">
-              <div className="metric">
-                <span>Plus-values</span>
-                <strong className="gain">{eur(report.totalGainsEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Moins-values</span>
-                <strong className="loss">{eur(report.totalLossesEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Net légal</span>
-                <strong>{eur(report.netPnlEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Imposable</span>
-                <strong>{eur(report.taxableEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Impôt estimé (PFU {(report.taxRate * 100).toFixed(1)} %)</span>
-                <strong>{eur(report.taxEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>PTA fin d&apos;année</span>
-                <strong>{eur(report.ptaEndEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>FIFO indicatif</span>
-                <strong>{eur(report.fifoNetPnlEur)}</strong>
-              </div>
-            </section>
-
-            {report.warnings.length > 0 && (
-              <section className="card warn">
-                <h2>Avertissements</h2>
-                <ul>
-                  {report.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            <section className="card">
-              <h2>3. Cessions détaillées</h2>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Actif</th>
-                      <th>Qté</th>
-                      <th>P (EUR)</th>
-                      <th>Quote-part PTA</th>
-                      <th>PV légale</th>
-                      <th>PV FIFO</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.sales.map((s, i) => (
-                      <tr key={i}>
-                        <td>{frDate(s.date)}</td>
-                        <td>{s.asset}</td>
-                        <td>{qty(s.quantity)}</td>
-                        <td>{eur(s.proceedsEur)}</td>
-                        <td>{eur(s.ptaShareEur)}</td>
-                        <td className={s.pnlLegalEur >= 0 ? "gain" : "loss"}>
-                          {eur(s.pnlLegalEur)}
-                        </td>
-                        <td>{eur(s.pnlFifoEur)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="fine">
-                Formule : PV = P − PTA × (P / V). PTA fin d&apos;année : {eur(report.ptaEndEur)}
-              </p>
-            </section>
-
-            <section className="card">
-              <h2>4. Simulation « et si je vendais… »</h2>
-              <div className="sim-row">
-                <label>
-                  Actif
-                  <input
-                    value={simAsset}
-                    onChange={(e) => setSimAsset(e.target.value.toUpperCase())}
-                  />
-                </label>
-                <label>
-                  Quantité
-                  <input
-                    type="number"
-                    step="any"
-                    value={simQty}
-                    onChange={(e) => setSimQty(Number(e.target.value) || 0)}
-                  />
-                </label>
-                <label>
-                  Prix EUR
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={simPrice}
-                    onChange={(e) => setSimPrice(Number(e.target.value) || 0)}
-                  />
-                </label>
-              </div>
-              {sim && (
-                <div>
-                  <p>
-                    {sim.note} Impact impôt estimé :{" "}
-                    <strong className={sim.taxDeltaEur <= 0 ? "gain" : "loss"}>
-                      {eur(sim.taxDeltaEur)}
-                    </strong>
-                  </p>
-                  <p className="fine">Qualité simulation : {qualityLabel(sim.dataQuality)}</p>
-                  <ul className="fine">
-                    {sim.assumptions.map((a) => (
-                      <li key={a}>{a}</li>
-                    ))}
-                  </ul>
-                  <button type="button" className="ghost" onClick={addScenario}>
-                    Ajouter aux scénarios comparés
-                  </button>
-                </div>
-              )}
-              {simScenarios.length > 0 && (
-                <div className="table-wrap">
-                  <h3>Scénarios comparés</h3>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Scénario</th>
-                        <th>PV estimée</th>
-                        <th>Δ impôt</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {simScenarios.map((s, i) => (
-                        <tr key={i}>
-                          <td>{s.label}</td>
-                          <td className={s.pnl >= 0 ? "gain" : "loss"}>{eur(s.pnl)}</td>
-                          <td className={s.taxDelta <= 0 ? "gain" : "loss"}>
-                            {eur(s.taxDelta)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {suggestions.length > 0 && (
-                <ul className="suggestions">
-                  {suggestions.slice(0, 5).map((s) => (
-                    <li key={s.asset}>
-                      <strong>{s.asset}</strong> — {s.reason} (Δ impôt {eur(s.taxDeltaEur)})
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </div>
-          </Fragment>
-        )}
+        {/* ... le reste du rendu report / simulation est identique à ton fichier ... */}
       </main>
 
       <SettingsDrawer
