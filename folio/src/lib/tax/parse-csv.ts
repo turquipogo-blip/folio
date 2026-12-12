@@ -70,7 +70,7 @@ function parseDate(raw: string): Date {
   return d;
 }
 
-/** Détection format Kraken (colonnes type refid, type, asset, amount, fee, time) */
+/** Détection format Kraken */
 function isKraken(headers: string[]): boolean {
   const h = new Set(headers);
   return h.has("refid") && h.has("asset") && (h.has("amount") || h.has("amount"));
@@ -94,7 +94,12 @@ function parseGeneric(rows: Record<string, string>[]): RawTx[] {
     if (Number.isNaN(date.getTime())) continue;
 
     const kind = mapKind(pick(row, ["operation", "type", "side", "kind", "transaction_type", "op"]));
-    const asset = pick(row, ["asset", "coin", "currency", "symbol", "pair"]).toUpperCase().split("/")[0] || "UNKNOWN";
+    
+    // CORRECTION 1 : On vérifie que l'actif est valide
+    const assetRaw = pick(row, ["asset", "coin", "currency", "symbol", "pair"]).toUpperCase().split("/")[0];
+    const asset = assetRaw || "UNKNOWN";
+    if (asset === "UNKNOWN" || asset.trim() === "") continue;
+
     const quantity = Math.abs(
       parseLooseNumber(pick(row, ["quantity", "qty", "amount", "executed", "volume", "size"])),
     );
@@ -122,7 +127,6 @@ function parseGeneric(rows: Record<string, string>[]): RawTx[] {
 }
 
 function parseKraken(rows: Record<string, string>[]): RawTx[] {
-  // Group by refid when possible
   const byRef = new Map<string, Record<string, string>[]>();
   for (const row of rows) {
     const ref = pick(row, ["refid"]) || uid();
@@ -135,19 +139,21 @@ function parseKraken(rows: Record<string, string>[]): RawTx[] {
       const date = parseDate(pick(row, ["time", "date"]));
       if (Number.isNaN(date.getTime())) continue;
       const asset = pick(row, ["asset"]).toUpperCase().replace(/^X/, "").replace(/^Z/, "");
+      if (!asset || asset === "UNKNOWN" || asset === "EUR" || asset === "ZEUR") continue; // On ignore les legs fiat
+      
       const amount = parseLooseNumber(pick(row, ["amount"]));
       const fee = Math.abs(parseLooseNumber(pick(row, ["fee"])));
       const type = pick(row, ["type", "txid"]);
       let kind = mapKind(type);
       if (type.toLowerCase().includes("trade")) kind = amount >= 0 ? "buy" : "sell";
-      if (asset === "EUR" || asset === "ZEUR") continue; // leg fiat séparée
+      
       out.push({
         id: uid(),
         date,
         kind,
-        asset: asset || "UNKNOWN",
+        asset,
         quantity: Math.abs(amount),
-        cashEur: 0, // complété si leg EUR présente dans le groupe
+        cashEur: 0, 
         feesEur: fee,
         source: "kraken",
       });
@@ -157,7 +163,6 @@ function parseKraken(rows: Record<string, string>[]): RawTx[] {
     const eurAmount = eurLeg ? Math.abs(parseLooseNumber(pick(eurLeg, ["amount"]))) : 0;
     if (eurAmount > 0) {
       const cryptoLegs = out.filter((t) => t.source === "kraken" && t.cashEur === 0);
-      // last few without cash
       const pending = cryptoLegs.slice(-group.length);
       for (const t of pending) {
         if (t.cashEur === 0) t.cashEur = eurAmount;
@@ -175,15 +180,21 @@ function parseBinance(rows: Record<string, string>[]): RawTx[] {
     const side = pick(row, ["side", "type", "operation"]);
     const kind = mapKind(side);
     const pair = pick(row, ["pair", "market", "symbol"]).toUpperCase();
-    const base = pair.split(/[/_-]/)[0] || pick(row, ["coin", "asset"]).toUpperCase();
+    
+    // CORRECTION 2 : On vérifie que l'actif (base) est valide
+    const baseRaw = pair.split(/[/_-]/)[0] || pick(row, ["coin", "asset"]).toUpperCase();
+    const base = baseRaw || "UNKNOWN";
+    if (base === "UNKNOWN" || base.trim() === "") continue;
+
     const executed = Math.abs(parseLooseNumber(pick(row, ["executed", "amount", "quantity"])));
     const amount = Math.abs(parseLooseNumber(pick(row, ["amount", "total", "quote"])));
     const fee = Math.abs(parseLooseNumber(pick(row, ["fee", "fees"])));
+    
     out.push({
       id: uid(),
       date,
       kind: kind === "unknown" ? (side.toLowerCase().includes("buy") ? "buy" : "sell") : kind,
-      asset: base || "UNKNOWN",
+      asset: base,
       quantity: executed || amount,
       cashEur: amount,
       feesEur: fee,
@@ -196,7 +207,7 @@ function parseBinance(rows: Record<string, string>[]): RawTx[] {
 export function parseCsvText(text: string): { txs: RawTx[]; format: string; errors: string[] } {
   const errors: string[] = [];
   const delimiter = detectDelimiter(text);
- const parsed = Papa.parse(text, {
+  const parsed = Papa.parse(text, {
     header: true,
     skipEmptyLines: true,
     delimiter,
