@@ -19,7 +19,6 @@ import { Form3916Bis } from "./Form3916Bis";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { usePrefs } from "../lib/prefs";
 
-
 function qualityLabel(q: DataQuality): string {
   if (q === "complete") return "Complet";
   if (q === "review") return "À vérifier";
@@ -65,7 +64,6 @@ export function FolioApp({
   const [reportRev, setReportRev] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // --- Détentions externes ---
   const [externals, setExternals] = useState<ExternalHolding[]>([]);
   const [extDraft, setExtDraft] = useState({
     label: "",
@@ -83,63 +81,60 @@ export function FolioApp({
     [report, marks],
   );
 
-  // --- LE MODE DÉMO MAGIQUE (Chargement initial) ---
+  // --- CHARGEMENT DES DONNÉES (Démo ou Compte normal) ---
   useEffect(() => {
-    if (!isDemo) return;
+    let isMounted = true;
 
-    async function loadMagicDemo() {
-      const base = demoPortfolioTxs();
-      const merged = await mergeIntoLedger(base);
-      
-      setTxs(merged);
-      setMarks({ ...DEMO_MARKS });
-      setFormat("demo");
-      setErrors([]);
-      setYear(2024); 
-      
-      const r = computeYearReport({
-        txs: merged,
-        year: 2024,
-        marks: DEMO_MARKS,
-        ignorePtaCarry: true,
-        taxRate: 0.314,
-      });
-      
-      setReport(r);
-      setReportRev((n) => n + 1);
-    }
+    async function loadData() {
+      if (isDemo) {
+        const base = demoPortfolioTxs();
+        const merged = await mergeIntoLedger(base);
+        
+        if (!isMounted) return;
 
-    loadMagicDemo();
-  }, [isDemo]);
-
-  // Gestion des changements d'année (Démo et Classique)
-  useEffect(() => {
-    if (isDemo) {
-      if (txs.length > 0) {
+        setTxs(merged);
+        setMarks({ ...DEMO_MARKS });
+        setFormat("demo");
+        setErrors([]);
+        setYear(2024); 
+        
         const r = computeYearReport({
-          txs,
-          year,
-          marks,
+          txs: merged,
+          year: 2024,
+          marks: DEMO_MARKS,
           ignorePtaCarry: true,
           taxRate: 0.314,
         });
+        
         setReport(r);
         setReportRev((n) => n + 1);
+      } else {
+        const d = getDossier(year);
+        if (d?.marks && Object.keys(d.marks).length) setMarks(d.marks);
+        if (d?.report) setReport(d.report);
+        else setReport(null);
+        const anyD = d as unknown as { externals?: ExternalHolding[] };
+        setExternals(anyD?.externals ?? []);
       }
-      return;
     }
 
-    const d = getDossier(year);
-    if (d?.marks && Object.keys(d.marks).length) setMarks(d.marks);
-    if (d?.report) setReport(d.report);
-    else setReport(null);
-    const anyD = d as unknown as { externals?: ExternalHolding[] };
-    setExternals(anyD?.externals ?? []);
-  }, [year, isDemo, txs, marks]);
+    loadData();
+    return () => { isMounted = false; };
+  }, [isDemo]); // On ne déclenche ça QUE si le mode change (Démo vs Normal)
 
   function loadYear(y: number) {
     setYear(y);
-    if (!isDemo) {
+    if (isDemo) {
+      const r = computeYearReport({
+        txs,
+        year: y,
+        marks,
+        ignorePtaCarry: true,
+        taxRate: 0.314,
+      });
+      setReport(r);
+      setReportRev((n) => n + 1);
+    } else {
       setTxs(getLedger());
     }
   }
@@ -496,7 +491,7 @@ export function FolioApp({
             </>
           ) : (
             <p className="fine" style={{ textAlign: "center", width: "100%", padding: "10px" }}>
-               Voici le résultat du calcul pour l'année {year}. Faites défiler.
+              👇 Voici le résultat du calcul pour l'année {year}. Faites défiler.
             </p>
           )}
         </section>
