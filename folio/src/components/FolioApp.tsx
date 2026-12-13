@@ -19,7 +19,6 @@ import { Form3916Bis } from "./Form3916Bis";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { usePrefs } from "../lib/prefs";
 
-const CURRENT_YEAR = new Date().getFullYear();
 
 function qualityLabel(q: DataQuality): string {
   if (q === "complete") return "Complet";
