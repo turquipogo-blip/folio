@@ -10,9 +10,10 @@ import {
 
 interface Props {
   onReady: () => void;
+  onDemo: () => void; 
 }
 
-export function AuthGate({ onReady }: Props) {
+export function AuthGate({ onReady, onDemo }: Props) {
   const [mode, setMode] = useState<"login" | "register" | "loading">("loading");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -70,6 +71,19 @@ export function AuthGate({ onReady }: Props) {
           Calcul d&apos;impôt crypto (art. 150 VH bis) — coffre local chiffré, multi-années.
         </p>
 
+        {/* BOUTON DEMO MAGIQUE BIEN VISIBLE */}
+        <div style={{ margin: "20px 0", padding: "15px", background: "#1e293b", borderRadius: "8px", border: "1px solid #3b82f6" }}>
+          <p style={{ margin: "0 0 10px 0", fontWeight: "bold" }}>Envie de tester sans créer de compte ?</p>
+          <button 
+            type="button" 
+            className="primary" 
+            onClick={onDemo} 
+            style={{ width: "100%" }}
+          >
+             Tester la démo avec des données d'exemple
+          </button>
+        </div>
+
         <div className="tabs">
           <button
             type="button"
@@ -123,8 +137,9 @@ export function AuthGate({ onReady }: Props) {
         <hr />
 
         <button type="button" className="ghost" onClick={continueAnonymous}>
-          Continuer sans compte (session mémoire uniquement)
+          Continuer avec une session vide
         </button>
+        
         {mode === "login" && (
           <button type="button" className="ghost danger" onClick={handleReset}>
             Réinitialiser le coffre local
