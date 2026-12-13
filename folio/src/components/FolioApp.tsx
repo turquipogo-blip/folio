@@ -41,7 +41,6 @@ function dateToInput(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-// AJOUT DE LA PROP isDemo
 export function FolioApp({ 
   onLogout,
   isDemo = false 
@@ -50,9 +49,9 @@ export function FolioApp({
   isDemo?: boolean;
 }) {
   const session = getSession();
-  const [year, setYear] = useState(CURRENT_YEAR - 1);
-  const [years, setYears] = useState<number[]>(() => listYears());
-  const [txs, setTxs] = useState<RawTx[]>(() => (isDemo ? [] : getLedger()));
+  const [year, setYear] = useState(2024);
+  const [years, setYears] = useState<number[]>(() => isDemo ? [2023, 2024, 2025] : listYears());
+  const [txs, setTxs] = useState<RawTx[]>(() => isDemo ? [] : getLedger());
   const [marks, setMarks] = useState<Record<string, number>>({ ...DEMO_MARKS });
   const [report, setReport] = useState<YearReport | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -85,7 +84,7 @@ export function FolioApp({
     [report, marks],
   );
 
-  // --- LE MODE DÉMO MAGIQUE ---
+  // --- LE MODE DÉMO MAGIQUE (Chargement initial) ---
   useEffect(() => {
     if (!isDemo) return;
 
@@ -97,9 +96,8 @@ export function FolioApp({
       setMarks({ ...DEMO_MARKS });
       setFormat("demo");
       setErrors([]);
-      setYear(2024); // On force sur 2024 pour voir les ventes
+      setYear(2024); 
       
-      // On calcule immédiatement
       const r = computeYearReport({
         txs: merged,
         year: 2024,
@@ -115,16 +113,30 @@ export function FolioApp({
     loadMagicDemo();
   }, [isDemo]);
 
-  // Si ce n'est pas la démo, on charge le dossier classique
+  // Gestion des changements d'année (Démo et Classique)
   useEffect(() => {
-    if (isDemo) return; // On ne fait rien en mode démo
+    if (isDemo) {
+      if (txs.length > 0) {
+        const r = computeYearReport({
+          txs,
+          year,
+          marks,
+          ignorePtaCarry: true,
+          taxRate: 0.314,
+        });
+        setReport(r);
+        setReportRev((n) => n + 1);
+      }
+      return;
+    }
+
     const d = getDossier(year);
     if (d?.marks && Object.keys(d.marks).length) setMarks(d.marks);
     if (d?.report) setReport(d.report);
     else setReport(null);
     const anyD = d as unknown as { externals?: ExternalHolding[] };
     setExternals(anyD?.externals ?? []);
-  }, [year, isDemo]);
+  }, [year, isDemo, txs, marks]);
 
   function loadYear(y: number) {
     setYear(y);
@@ -134,7 +146,7 @@ export function FolioApp({
   }
 
   async function onFile(file: File) {
-    if (isDemo) return; // Sécurité
+    if (isDemo) return;
     setBusy(true);
     setErrors([]);
     try {
@@ -197,7 +209,6 @@ export function FolioApp({
       setReport(r);
       setReportRev((n) => n + 1);
       
-      // On ne sauvegarde pas en mode démo
       if (!isDemo) {
         await upsertDossier(year, {
           txs: ledger,
@@ -222,7 +233,7 @@ export function FolioApp({
 
   function doLogout() {
     if (isDemo) {
-      onLogout(); // Retour à la page de login
+      onLogout();
       return;
     }
     logout();
@@ -268,7 +279,7 @@ export function FolioApp({
             type="button"
             className="ghost icon-btn"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Ouvrir les réglages d'apparence"
+            aria-label="Ouvrir les réglages"
             title="Apparence"
           >
             ⚙
@@ -278,7 +289,7 @@ export function FolioApp({
         <section>
           <h3>Années fiscales</h3>
           <div className="year-row">
-            {[year - 1, year, year + 1].map((y) => (
+            {[2023, 2024, 2025].map((y) => (
               <button
                 key={y}
                 type="button"
@@ -293,8 +304,7 @@ export function FolioApp({
             <p className="fine">Années couvertes : {years.join(", ")}</p>
           )}
           <p className="fine">
-            Historique global : <strong>{txs.length}</strong> opération(s). Le PTA se
-            reconstruit automatiquement depuis la première acquisition.
+            Historique global : <strong>{txs.length}</strong> opération(s).
           </p>
         </section>
 
@@ -303,15 +313,12 @@ export function FolioApp({
           <h3>Mentions légales &amp; RGPD</h3>
           <p>
             <strong>Avertissement :</strong> Cet outil est une aide au calcul. Il ne remplace en
-            aucun cas un expert-comptable. L&apos;utilisateur est seul responsable de
-            l&apos;exactitude des données qu&apos;il fournit et de l&apos;utilisation du rapport
-            généré.
+            aucun cas un expert-comptable.
           </p>
           <p>
             <strong>Protection des données (RGPD) :</strong> Vos fichiers CSV sont traités
             directement dans la mémoire vive (RAM) de votre navigateur. Aucun fichier n&apos;est
-            stocké, copié ou conservé sur nos disques durs distants. Le coffre chiffré reste sur
-            votre appareil (IndexedDB).
+            stocké.
           </p>
         </section>
         )}
@@ -325,12 +332,10 @@ export function FolioApp({
         <header className="top">
           <h1>Déclaration crypto {year} {isDemo && "(Démo)"}</h1>
           <p className="muted">
-            Méthode légale 150 VH bis (portefeuille global) + vue FIFO indicative — historique
-            unique
+            Méthode légale 150 VH bis (portefeuille global) + vue FIFO indicative.
           </p>
         </header>
 
-        {/* On cache l'import CSV en mode démo */}
         {!isDemo && (
           <section className="card">
             <h2>1. Import CSV</h2>
@@ -351,14 +356,11 @@ export function FolioApp({
               </p>
             )}
             {errors.map((e) => (
-              <p key={e} className="error">
-                {e}
-              </p>
+              <p key={e} className="error">{e}</p>
             ))}
           </section>
         )}
 
-        {/* On cache Exchange Connect en mode démo */}
         {!isDemo && (
           <ExchangeConnect
             onImported={(imported, errs) => {
@@ -375,11 +377,10 @@ export function FolioApp({
 
         <Form3916Bis year={year} />
 
-        {/* --- Détentions externes --- */}
         <section className="card">
-          <h2>2. Détentions externes (wallets froids, plateformes non importées)</h2>
+          <h2>2. Détentions externes (wallets froids...)</h2>
           <p className="fine">
-            La valeur globale V doit inclure <strong>tout</strong> le portefeuille. Ajoutez ici un snapshot daté par détention.
+            La valeur globale V doit inclure <strong>tout</strong> le portefeuille.
           </p>
           <div className="sim-row">
             <label>
@@ -394,35 +395,27 @@ export function FolioApp({
               Actif
               <input
                 value={extDraft.asset}
-                onChange={(e) =>
-                  setExtDraft((d) => ({ ...d, asset: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => setExtDraft((d) => ({ ...d, asset: e.target.value.toUpperCase() }))}
               />
             </label>
             <label>
               Quantité
               <input
                 type="number"
-                step="any"
                 value={extDraft.quantity}
-                onChange={(e) =>
-                  setExtDraft((d) => ({ ...d, quantity: Number(e.target.value) || 0 }))
-                }
+                onChange={(e) => setExtDraft((d) => ({ ...d, quantity: Number(e.target.value) || 0 }))}
               />
             </label>
             <label>
               Valeur EUR
               <input
                 type="number"
-                step="0.01"
                 value={extDraft.valueEur}
-                onChange={(e) =>
-                  setExtDraft((d) => ({ ...d, valueEur: Number(e.target.value) || 0 }))
-                }
+                onChange={(e) => setExtDraft((d) => ({ ...d, valueEur: Number(e.target.value) || 0 }))}
               />
             </label>
             <label>
-              Date du snapshot
+              Date
               <input
                 type="date"
                 value={extDraft.asOf}
@@ -438,22 +431,14 @@ export function FolioApp({
               <table>
                 <thead>
                   <tr>
-                    <th>Label</th>
-                    <th>Actif</th>
-                    <th>Qté</th>
-                    <th>Valeur EUR</th>
-                    <th>Snapshot</th>
-                    <th></th>
+                    <th>Label</th><th>Actif</th><th>Qté</th><th>Valeur EUR</th><th>Date</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
                   {externals.map((e) => (
                     <tr key={e.id}>
-                      <td>{e.label}</td>
-                      <td>{e.asset}</td>
-                      <td>{qty(e.quantity)}</td>
-                      <td>{eur(e.valueEur)}</td>
-                      <td>{frDate(e.asOf)}</td>
+                      <td>{e.label}</td><td>{e.asset}</td><td>{qty(e.quantity)}</td>
+                      <td>{eur(e.valueEur)}</td><td>{frDate(e.asOf)}</td>
                       <td>
                         <button type="button" className="ghost" onClick={() => removeExternal(e.id)}>
                           Supprimer
@@ -491,22 +476,30 @@ export function FolioApp({
         </section>
 
         <section className="card actions">
-          <button
-            type="button"
-            className="primary"
-            disabled={busy || txs.length === 0}
-            onClick={() => void calculate()}
-          >
-            Calculer mes impôts
-          </button>
-          <button
-            type="button"
-            className="ghost"
-            disabled={!report}
-            onClick={() => void onDownloadPdf()}
-          >
-            Télécharger le rapport PDF (type 2086)
-          </button>
+          {!isDemo ? (
+            <>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || txs.length === 0}
+                onClick={() => void calculate()}
+              >
+                Calculer mes impôts
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                disabled={!report}
+                onClick={() => void onDownloadPdf()}
+              >
+                Télécharger le rapport PDF (type 2086)
+              </button>
+            </>
+          ) : (
+            <p className="fine" style={{ textAlign: "center", width: "100%", padding: "10px" }}>
+               Voici le résultat du calcul pour l'année {year}. Faites défiler.
+            </p>
+          )}
         </section>
 
         {report && (
@@ -515,58 +508,31 @@ export function FolioApp({
             <section className={`card quality-banner ${qualityClass(report.dataQuality)}`}>
               <strong>Qualité des données : {qualityLabel(report.dataQuality)}</strong>
               {report.dataQuality === "complete" && (
-                <p className="fine">Données suffisantes pour un calcul cohérent (aide à la déclaration).</p>
+                <p className="fine">Données suffisantes pour un calcul cohérent.</p>
               )}
               {report.dataQuality === "review" && (
-                <p className="fine">
-                  Anomalies ou approximations détectées — vérifiez les avertissements avant déclaration.
-                </p>
+                <p className="fine">Anomalies ou approximations détectées — vérifiez les avertissements.</p>
               )}
               {report.dataQuality === "incomplete" && (
-                <p className="fine">
-                  Données manquantes ou incohérentes : le résultat ne doit pas être présenté comme définitif.
-                </p>
+                <p className="fine">Données manquantes ou incohérentes : le résultat n'est pas définitif.</p>
               )}
             </section>
 
             <section className="cards-row">
-              <div className="metric">
-                <span>Plus-values</span>
-                <strong className="gain">{eur(report.totalGainsEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Moins-values</span>
-                <strong className="loss">{eur(report.totalLossesEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Net légal</span>
-                <strong>{eur(report.netPnlEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Imposable</span>
-                <strong>{eur(report.taxableEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>Impôt estimé (PFU {(report.taxRate * 100).toFixed(1)} %)</span>
-                <strong>{eur(report.taxEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>PTA fin d&apos;année</span>
-                <strong>{eur(report.ptaEndEur)}</strong>
-              </div>
-              <div className="metric">
-                <span>FIFO indicatif</span>
-                <strong>{eur(report.fifoNetPnlEur)}</strong>
-              </div>
+              <div className="metric"><span>Plus-values</span><strong className="gain">{eur(report.totalGainsEur)}</strong></div>
+              <div className="metric"><span>Moins-values</span><strong className="loss">{eur(report.totalLossesEur)}</strong></div>
+              <div className="metric"><span>Net légal</span><strong>{eur(report.netPnlEur)}</strong></div>
+              <div className="metric"><span>Imposable</span><strong>{eur(report.taxableEur)}</strong></div>
+              <div className="metric"><span>Impôt estimé (PFU {(report.taxRate * 100).toFixed(1)} %)</span><strong>{eur(report.taxEur)}</strong></div>
+              <div className="metric"><span>PTA fin d&apos;année</span><strong>{eur(report.ptaEndEur)}</strong></div>
+              <div className="metric"><span>FIFO indicatif</span><strong>{eur(report.fifoNetPnlEur)}</strong></div>
             </section>
 
             {report.warnings.length > 0 && (
               <section className="card warn">
                 <h2>Avertissements</h2>
                 <ul>
-                  {report.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
+                  {report.warnings.map((w) => (<li key={w}>{w}</li>))}
                 </ul>
               </section>
             )}
@@ -576,101 +542,45 @@ export function FolioApp({
               <div className="table-wrap">
                 <table>
                   <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Actif</th>
-                      <th>Qté</th>
-                      <th>P (EUR)</th>
-                      <th>Quote-part PTA</th>
-                      <th>PV légale</th>
-                      <th>PV FIFO</th>
-                    </tr>
+                    <tr><th>Date</th><th>Actif</th><th>Qté</th><th>P (EUR)</th><th>Quote-part PTA</th><th>PV légale</th><th>PV FIFO</th></tr>
                   </thead>
                   <tbody>
                     {report.sales.map((s, i) => (
                       <tr key={i}>
-                        <td>{frDate(s.date)}</td>
-                        <td>{s.asset}</td>
-                        <td>{qty(s.quantity)}</td>
-                        <td>{eur(s.proceedsEur)}</td>
-                        <td>{eur(s.ptaShareEur)}</td>
-                        <td className={s.pnlLegalEur >= 0 ? "gain" : "loss"}>
-                          {eur(s.pnlLegalEur)}
-                        </td>
+                        <td>{frDate(s.date)}</td><td>{s.asset}</td><td>{qty(s.quantity)}</td>
+                        <td>{eur(s.proceedsEur)}</td><td>{eur(s.ptaShareEur)}</td>
+                        <td className={s.pnlLegalEur >= 0 ? "gain" : "loss"}>{eur(s.pnlLegalEur)}</td>
                         <td>{eur(s.pnlFifoEur)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              <p className="fine">
-                Formule : PV = P − PTA × (P / V). PTA fin d&apos;année : {eur(report.ptaEndEur)}
-              </p>
+              <p className="fine">Formule : PV = P − PTA × (P / V). PTA fin d&apos;année : {eur(report.ptaEndEur)}</p>
             </section>
 
             <section className="card">
               <h2>5. Simulation « et si je vendais… »</h2>
               <div className="sim-row">
-                <label>
-                  Actif
-                  <input
-                    value={simAsset}
-                    onChange={(e) => setSimAsset(e.target.value.toUpperCase())}
-                  />
-                </label>
-                <label>
-                  Quantité
-                  <input
-                    type="number"
-                    step="any"
-                    value={simQty}
-                    onChange={(e) => setSimQty(Number(e.target.value) || 0)}
-                  />
-                </label>
-                <label>
-                  Prix EUR
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={simPrice}
-                    onChange={(e) => setSimPrice(Number(e.target.value) || 0)}
-                  />
-                </label>
+                <label>Actif<input value={simAsset} onChange={(e) => setSimAsset(e.target.value.toUpperCase())} /></label>
+                <label>Quantité<input type="number" step="any" value={simQty} onChange={(e) => setSimQty(Number(e.target.value) || 0)} /></label>
+                <label>Prix EUR<input type="number" step="0.01" value={simPrice} onChange={(e) => setSimPrice(Number(e.target.value) || 0)} /></label>
               </div>
               {sim && (
                 <div>
-                  <p>
-                    {sim.note} Impact impôt estimé :{" "}
-                    <strong className={sim.taxDeltaEur <= 0 ? "gain" : "loss"}>
-                      {eur(sim.taxDeltaEur)}
-                    </strong>
-                  </p>
+                  <p>{sim.note} Impact impôt estimé : <strong className={sim.taxDeltaEur <= 0 ? "gain" : "loss"}>{eur(sim.taxDeltaEur)}</strong></p>
                   <p className="fine">Qualité simulation : {qualityLabel(sim.dataQuality)}</p>
-                  <button type="button" className="ghost" onClick={addScenario}>
-                    Ajouter aux scénarios comparés
-                  </button>
+                  <button type="button" className="ghost" onClick={addScenario}>Ajouter aux scénarios comparés</button>
                 </div>
               )}
               {simScenarios.length > 0 && (
                 <div className="table-wrap">
                   <h3>Scénarios comparés</h3>
                   <table>
-                    <thead>
-                      <tr>
-                        <th>Scénario</th>
-                        <th>PV estimée</th>
-                        <th>Δ impôt</th>
-                      </tr>
-                    </thead>
+                    <thead><tr><th>Scénario</th><th>PV estimée</th><th>Δ impôt</th></tr></thead>
                     <tbody>
                       {simScenarios.map((s, i) => (
-                        <tr key={i}>
-                          <td>{s.label}</td>
-                          <td className={s.pnl >= 0 ? "gain" : "loss"}>{eur(s.pnl)}</td>
-                          <td className={s.taxDelta <= 0 ? "gain" : "loss"}>
-                            {eur(s.taxDelta)}
-                          </td>
-                        </tr>
+                        <tr key={i}><td>{s.label}</td><td className={s.pnl >= 0 ? "gain" : "loss"}>{eur(s.pnl)}</td><td className={s.taxDelta <= 0 ? "gain" : "loss"}>{eur(s.taxDelta)}</td></tr>
                       ))}
                     </tbody>
                   </table>
@@ -679,9 +589,7 @@ export function FolioApp({
               {suggestions.length > 0 && (
                 <ul className="suggestions">
                   {suggestions.slice(0, 5).map((s) => (
-                    <li key={s.asset}>
-                      <strong>{s.asset}</strong> — {s.reason} (Δ impôt {eur(s.taxDeltaEur)})
-                    </li>
+                    <li key={s.asset}><strong>{s.asset}</strong> — {s.reason} (Δ impôt {eur(s.taxDeltaEur)})</li>
                   ))}
                 </ul>
               )}
