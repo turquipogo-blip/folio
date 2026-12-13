@@ -87,21 +87,21 @@ export function FolioApp({
 
     async function loadData() {
       if (isDemo) {
-        const base = demoPortfolioTxs();
-        const merged = await mergeIntoLedger(base);
+        // On utilise l'exemple officiel pour être sûr que ça marche
+        const base = officialExampleTxs();
         
         if (!isMounted) return;
 
-        setTxs(merged);
-        setMarks({ ...DEMO_MARKS });
+        setTxs(base);
+        setMarks({ BTC: 20000 }); // On force le mark pour l'exemple
         setFormat("demo");
         setErrors([]);
         setYear(2024); 
         
         const r = computeYearReport({
-          txs: merged,
+          txs: base,
           year: 2024,
-          marks: DEMO_MARKS,
+          marks: { BTC: 20000 },
           ignorePtaCarry: true,
           taxRate: 0.314,
         });
@@ -120,7 +120,7 @@ export function FolioApp({
 
     loadData();
     return () => { isMounted = false; };
-  }, [isDemo]); // On ne déclenche ça QUE si le mode change (Démo vs Normal)
+  }, [isDemo]);
 
   function loadYear(y: number) {
     setYear(y);
