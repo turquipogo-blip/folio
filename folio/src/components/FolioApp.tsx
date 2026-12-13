@@ -41,11 +41,18 @@ function dateToInput(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function FolioApp({ onLogout }: { onLogout: () => void }) {
+// AJOUT DE LA PROP isDemo
+export function FolioApp({ 
+  onLogout,
+  isDemo = false 
+}: { 
+  onLogout: () => void;
+  isDemo?: boolean;
+}) {
   const session = getSession();
   const [year, setYear] = useState(CURRENT_YEAR - 1);
   const [years, setYears] = useState<number[]>(() => listYears());
-  const [txs, setTxs] = useState<RawTx[]>(() => getLedger());
+  const [txs, setTxs] = useState<RawTx[]>(() => (isDemo ? [] : getLedger()));
   const [marks, setMarks] = useState<Record<string, number>>({ ...DEMO_MARKS });
   const [report, setReport] = useState<YearReport | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -78,21 +85,56 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
     [report, marks],
   );
 
+  // --- LE MODE DÉMO MAGIQUE ---
   useEffect(() => {
+    if (!isDemo) return;
+
+    async function loadMagicDemo() {
+      const base = demoPortfolioTxs();
+      const merged = await mergeIntoLedger(base);
+      
+      setTxs(merged);
+      setMarks({ ...DEMO_MARKS });
+      setFormat("demo");
+      setErrors([]);
+      setYear(2024); // On force sur 2024 pour voir les ventes
+      
+      // On calcule immédiatement
+      const r = computeYearReport({
+        txs: merged,
+        year: 2024,
+        marks: DEMO_MARKS,
+        ignorePtaCarry: true,
+        taxRate: 0.314,
+      });
+      
+      setReport(r);
+      setReportRev((n) => n + 1);
+    }
+
+    loadMagicDemo();
+  }, [isDemo]);
+
+  // Si ce n'est pas la démo, on charge le dossier classique
+  useEffect(() => {
+    if (isDemo) return; // On ne fait rien en mode démo
     const d = getDossier(year);
     if (d?.marks && Object.keys(d.marks).length) setMarks(d.marks);
     if (d?.report) setReport(d.report);
     else setReport(null);
     const anyD = d as unknown as { externals?: ExternalHolding[] };
     setExternals(anyD?.externals ?? []);
-  }, [year]);
+  }, [year, isDemo]);
 
   function loadYear(y: number) {
     setYear(y);
-    setTxs(getLedger());
+    if (!isDemo) {
+      setTxs(getLedger());
+    }
   }
 
   async function onFile(file: File) {
+    if (isDemo) return; // Sécurité
     setBusy(true);
     setErrors([]);
     try {
@@ -109,8 +151,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
     }
   }
 
-    async function loadSample() {
-    // On utilise directement les données de démo intégrées au code
+  async function loadSample() {
     const base = demoPortfolioTxs();
     const merged = await mergeIntoLedger(base);
     setTxs(merged);
@@ -144,7 +185,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
   async function calculate() {
     setBusy(true);
     try {
-      const ledger = getLedger().length ? getLedger() : txs;
+      const ledger = isDemo ? txs : (getLedger().length ? getLedger() : txs);
       const r = computeYearReport({
         txs: ledger,
         year,
@@ -155,14 +196,18 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
       });
       setReport(r);
       setReportRev((n) => n + 1);
-      await upsertDossier(year, {
-        txs: ledger,
-        ptaCarryInEur: 0,
-        marks,
-        report: r,
-        ...({ externals } as object),
-      } as never);
-      setYears(listYears());
+      
+      // On ne sauvegarde pas en mode démo
+      if (!isDemo) {
+        await upsertDossier(year, {
+          txs: ledger,
+          ptaCarryInEur: 0,
+          marks,
+          report: r,
+          ...({ externals } as object),
+        } as never);
+        setYears(listYears());
+      }
       setTxs(ledger);
     } finally {
       setBusy(false);
@@ -176,6 +221,10 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
   }
 
   function doLogout() {
+    if (isDemo) {
+      onLogout(); // Retour à la page de login
+      return;
+    }
     logout();
     onLogout();
   }
@@ -212,8 +261,8 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
       <aside className="sidebar">
         <div className="brand-row">
           <div className="brand">
-            <strong>Folio</strong>
-            <span className="muted">{session?.email}</span>
+            <strong>Folio {isDemo && "— Mode Démo"}</strong>
+            <span className="muted">{isDemo ? "Visiteur" : session?.email}</span>
           </div>
           <button
             type="button"
@@ -240,13 +289,12 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
               </button>
             ))}
           </div>
-          {years.length > 0 && (
+          {years.length > 0 && !isDemo && (
             <p className="fine">Années couvertes : {years.join(", ")}</p>
           )}
           <p className="fine">
             Historique global : <strong>{txs.length}</strong> opération(s). Le PTA se
-            reconstruit automatiquement depuis la première acquisition (pas de report
-            manuel).
+            reconstruit automatiquement depuis la première acquisition.
           </p>
         </section>
 
@@ -262,68 +310,68 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
           <p>
             <strong>Protection des données (RGPD) :</strong> Vos fichiers CSV sont traités
             directement dans la mémoire vive (RAM) de votre navigateur. Aucun fichier n&apos;est
-            stocké, copié ou conservé sur nos disques durs distants. Le coffre chiffré (si activé)
-            reste sur votre appareil (IndexedDB). Dès que vous fermez la session anonyme, les
-            données mémoire sont effacées.
-          </p>
-          <p>
-            <strong>Conditions d&apos;utilisation :</strong> En utilisant cet outil, vous acceptez
-            que les résultats soient fournis à titre indicatif et que l&apos;éditeur du site ne
-            saurait être tenu responsable en cas d&apos;erreur de calcul ou de redressement fiscal.
+            stocké, copié ou conservé sur nos disques durs distants. Le coffre chiffré reste sur
+            votre appareil (IndexedDB).
           </p>
         </section>
         )}
 
         <button type="button" className="ghost" onClick={doLogout}>
-          Déconnexion
+          {isDemo ? "Quitter la démo" : "Déconnexion"}
         </button>
       </aside>
 
       <main>
         <header className="top">
-          <h1>Déclaration crypto {year}</h1>
+          <h1>Déclaration crypto {year} {isDemo && "(Démo)"}</h1>
           <p className="muted">
             Méthode légale 150 VH bis (portefeuille global) + vue FIFO indicative — historique
             unique
           </p>
         </header>
 
-        <section className="card">
-          <h2>1. Import CSV</h2>
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void onFile(f);
+        {/* On cache l'import CSV en mode démo */}
+        {!isDemo && (
+          <section className="card">
+            <h2>1. Import CSV</h2>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void onFile(f);
+              }}
+            />
+            <button type="button" className="ghost" onClick={() => void loadSample()}>
+              Charger l&apos;exemple
+            </button>
+            {format && (
+              <p className="fine">
+                Format détecté : {format} — ledger : {txs.length} opération(s)
+              </p>
+            )}
+            {errors.map((e) => (
+              <p key={e} className="error">
+                {e}
+              </p>
+            ))}
+          </section>
+        )}
+
+        {/* On cache Exchange Connect en mode démo */}
+        {!isDemo && (
+          <ExchangeConnect
+            onImported={(imported, errs) => {
+              void (async () => {
+                const merged = await mergeIntoLedger(imported);
+                setTxs(merged);
+                setErrors(errs);
+                setFormat("api");
+                setReport(null);
+              })();
             }}
           />
-          <button type="button" className="ghost" onClick={() => void loadSample()}>
-            Charger l&apos;exemple
-          </button>
-          {format && (
-            <p className="fine">
-              Format détecté : {format} — ledger : {txs.length} opération(s)
-            </p>
-          )}
-          {errors.map((e) => (
-            <p key={e} className="error">
-              {e}
-            </p>
-          ))}
-        </section>
-
-        <ExchangeConnect
-          onImported={(imported, errs) => {
-            void (async () => {
-              const merged = await mergeIntoLedger(imported);
-              setTxs(merged);
-              setErrors(errs);
-              setFormat("api");
-              setReport(null);
-            })();
-          }}
-        />
+        )}
 
         <Form3916Bis year={year} />
 
@@ -331,10 +379,7 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
         <section className="card">
           <h2>2. Détentions externes (wallets froids, plateformes non importées)</h2>
           <p className="fine">
-            La valeur globale V doit inclure <strong>tout</strong> le portefeuille, même les
-            actifs dont vous n&apos;importez pas l&apos;historique. Ajoutez ici un snapshot daté
-            par détention. Si rien n&apos;est renseigné, V ne reflète que les CSV importés et la
-            plus-value est inexacte.
+            La valeur globale V doit inclure <strong>tout</strong> le portefeuille. Ajoutez ici un snapshot daté par détention.
           </p>
           <div className="sim-row">
             <label>
@@ -428,10 +473,6 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
 
         <section className="card">
           <h2>3. Cours (simulation &amp; valeur V)</h2>
-          <p className="fine">
-            Idéalement renseignez le cours au moment de chaque cession. Un cours manquant produit
-            une alerte et dégrade la qualité du rapport.
-          </p>
           <div className="marks">
             {Object.keys(marks).map((asset) => (
               <label key={asset}>
@@ -478,14 +519,12 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
               )}
               {report.dataQuality === "review" && (
                 <p className="fine">
-                  Anomalies ou approximations détectées — vérifiez les avertissements avant
-                  déclaration.
+                  Anomalies ou approximations détectées — vérifiez les avertissements avant déclaration.
                 </p>
               )}
               {report.dataQuality === "incomplete" && (
                 <p className="fine">
-                  Données manquantes ou incohérentes : le résultat ne doit pas être présenté comme
-                  définitif.
+                  Données manquantes ou incohérentes : le résultat ne doit pas être présenté comme définitif.
                 </p>
               )}
             </section>
@@ -607,11 +646,6 @@ export function FolioApp({ onLogout }: { onLogout: () => void }) {
                     </strong>
                   </p>
                   <p className="fine">Qualité simulation : {qualityLabel(sim.dataQuality)}</p>
-                  <ul className="fine">
-                    {sim.assumptions.map((a) => (
-                      <li key={a}>{a}</li>
-                    ))}
-                  </ul>
                   <button type="button" className="ghost" onClick={addScenario}>
                     Ajouter aux scénarios comparés
                   </button>
